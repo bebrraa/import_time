@@ -1,0 +1,223 @@
+import time
+import math
+
+# ---------- Helpers ----------
+
+def copy_matrix(matrix):
+    return [row[:] for row in matrix]
+
+def copy_vector(vector):
+    return vector[:]
+
+def mat_vec(matrix, vector):
+    num_rows = len(matrix)
+    num_cols = len(matrix[0]) if num_rows else 0
+    result = [0.0] * num_rows
+    for row_index in range(num_rows):
+        dot = 0.0
+        for col_index in range(num_cols):
+            dot += matrix[row_index][col_index] * vector[col_index]
+        result[row_index] = dot
+    return result
+
+def norm_inf(vector):
+    return max((abs(value) for value in vector), default=0.0)
+
+def p_norm(vector, p=2):
+    if p == 1:
+        return sum(abs(value) for value in vector)
+    if p == 2:
+        return math.sqrt(sum(value * value for value in vector))
+    return (sum(abs(value) ** p for value in vector)) ** (1.0 / p)
+
+# ---------- GEPP (Gaussian Elimination with Pivot) ----------
+
+def gauss(matrix_A, vector_b):
+    matrix_size = len(matrix_A)
+    for row in matrix_A:
+        assert len(row) == matrix_size
+    assert len(vector_b) == matrix_size
+
+    M = copy_matrix(matrix_A)
+    y = copy_vector(vector_b)
+
+    for current_col in range(matrix_size - 1):
+        pivot_row = current_col
+        max_abs_value = abs(M[current_col][current_col])
+        for candidate_row in range(current_col + 1, matrix_size):
+            if abs(M[candidate_row][current_col]) > max_abs_value:
+                max_abs_value = abs(M[candidate_row][current_col])
+                pivot_row = candidate_row
+        if max_abs_value < 1e-15:
+            raise ValueError("Matrix is singular")
+
+        if pivot_row != current_col:
+            M[current_col], M[pivot_row] = M[pivot_row], M[current_col]
+            y[current_col], y[pivot_row] = y[pivot_row], y[current_col]
+
+        for elim_row in range(current_col + 1, matrix_size):
+            multiplier = M[elim_row][current_col] / M[current_col][current_col]
+            for elim_col in range(current_col, matrix_size):
+                M[elim_row][elim_col] -= multiplier * M[current_col][elim_col]
+            y[elim_row] -= multiplier * y[current_col]
+
+    x = [0.0] * matrix_size
+    for row_index in range(matrix_size - 1, -1, -1):
+        if abs(M[row_index][row_index]) < 1e-15:
+            raise ValueError("Zero on diagonal")
+        rhs = y[row_index]
+        for col_index in range(row_index + 1, matrix_size):
+            rhs -= M[row_index][col_index] * x[col_index]
+        x[row_index] = rhs / M[row_index][row_index]
+    return x
+
+# ---------- Relaxation ----------
+
+def relaxation_method(matrix_A, vector_b, eps=1e-14, max_iter=10000, omega=1.0):
+    n = len(matrix_A)
+    for row in matrix_A:
+        assert len(row) == n
+    assert len(vector_b) == n
+    for i in range(n):
+        if abs(matrix_A[i][i]) < 1e-15:
+            return [float('nan')] * n, 0, False
+
+    x = [0.0] * n  # initial guess
+
+    for it in range(1, max_iter + 1):
+        x_old = x[:]
+        max_change = 0.0
+
+        for i in range(n):
+            lower_sum = sum(matrix_A[i][j] * x[j] for j in range(i))
+            upper_sum = sum(matrix_A[i][j] * x_old[j] for j in range(i + 1, n))
+            
+            # Gauss–Seidel update
+            gs_value = (vector_b[i] - lower_sum - upper_sum) / matrix_A[i][i]
+            
+            # Apply relaxation coefficient
+            new_value = (1 - omega) * x[i] + omega * gs_value
+
+            if not math.isfinite(new_value):
+                return x, it, False
+
+            max_change = max(max_change, abs(new_value - x[i]))
+            x[i] = new_value
+
+        if max_change < eps:
+            return x, it, True
+
+    return x, max_iter, False
+
+
+
+# ---------- Experimental Cond(A) ----------
+
+def experimental_cond(matrix_A, vector_b, deltas=(1e-1, 1e-3, 1e-5), p=2):
+    x = gauss(matrix_A, vector_b)
+    nx = p_norm(x, p)
+    nb = p_norm(vector_b, p)
+    results = []
+    for d in deltas:
+        db = [d] * len(vector_b)
+        try:
+            x_pert = gauss(matrix_A, [vector_b[i] + db[i] for i in range(len(vector_b))])
+        except Exception:
+            results.append((d, float('inf')))
+            continue
+        dx = [x_pert[i] - x[i] for i in range(len(x))]
+        if nx == 0 or nb == 0:
+            cond_est = float('inf')
+        else:
+            cond_est = (p_norm(dx, p) / nx) / (p_norm(db, p) / nb)
+        results.append((d, cond_est))
+    return x, results
+
+# ---------- Systems ----------
+
+SLAES = {
+    1: ( 
+        [[ 2.0, -2.0,  1.0], 
+         [ 1.0, -5.0, -1.0], 
+         [-7.0,  0.0,  1.0]], 
+        [ 2.0, -1.0, -2.0 ], 
+    ),
+    2: (
+        [[ 5.0, -5.0, -3.0,  4.0],
+         [ 1.0, -4.0,  6.0, -4.0],
+         [-2.0, -5.0,  4.0, -5.0],
+         [-3.0, -3.0,  5.0, -5.0]],
+        [ -11.0, -10.0, -12.0, 8.0 ],
+    ),
+    3: (
+        [[ 2.0, -1.0, -1.0],
+         [ 1.0,  3.0, -2.0],
+         [ 1.0,  2.0,  3.0]],
+        [ 5.0, 7.0, 10.0 ],
+    ),
+    4: (
+        [[ 8.0,  5.0,  3.0],
+         [-2.0,  8.0,  1.0],
+         [ 1.0,  3.0, -10.0]],
+        [ 30.0, 15.0, 42.0 ],
+    ),
+    5: (
+        [[0.78 , 0.563],
+         [0.913, 0.659]],
+        [0.217, 0.254],
+    ),
+}
+
+# ---------- Runners ----------
+
+def print_vec(title, vector):
+    print(f"{title} x = [" + ", ".join(f"{v:.10g}" for v in vector) + "]")
+
+def run_direct(system_ids):
+    print("\n=== DIRECT (GEPP) ===\n")
+    for system_id in system_ids:
+        A, b = SLAES[system_id]
+        t0 = time.perf_counter()
+        x = gauss(A, b)
+        t1 = time.perf_counter()
+        print_vec(f"SLAE #{system_id} (GEPP)", x)
+        print(f"  time: {t1 - t0:.6f} s\n")
+
+def run_relaxation(system_ids, eps=1e-10, max_iter=10000, omega=1.2):
+    print(f"\n=== ITERATIVE (Relaxation / SOR, ω={omega}) ===\n")
+    for system_id in system_ids:
+        A, b = SLAES[system_id]
+        t0 = time.perf_counter()
+        x, its, conv = relaxation_method(A, b, eps=eps, max_iter=max_iter, omega=omega)
+        t1 = time.perf_counter()
+        print_vec(f"SLAE #{system_id} (Relaxation)", x)
+        print(f"  iterations: {its}, converged: {conv}, time: {t1 - t0:.6f} s\n")
+
+
+def run_cond(system_ids):
+    print("\n=== Experimental Cond(A) ===\n")
+    for system_id in system_ids:
+        A, b = SLAES[system_id]
+        print(f"SLAE #{system_id}:")
+        _, out1 = experimental_cond(A, b, p=1)
+        s1 = ", ".join([f"δ={d:g} → cond≈{c:.6g}" for (d, c) in out1])
+        print(f"  p=1: {s1}")
+        _, out2 = experimental_cond(A, b, p=2)
+        s2 = ", ".join([f"δ={d:g} → cond≈{c:.6g}" for (d, c) in out2])
+        print(f"  p=2: {s2}\n")
+
+def time_compare_system2(eps=1e-10, max_iter=10000):
+    print("\n=== TIME COMPARISON (system #2) ===\n")
+    A2, b2 = SLAES[2]
+    t0 = time.perf_counter(); x_gepp = gauss(A2, b2); t1 = time.perf_counter()
+    t2 = time.perf_counter(); x_relax, iters, ok = relaxation_method(A2, b2, eps=eps, max_iter=max_iter); t3 = time.perf_counter()
+    print_vec("System #2 GEPP", x_gepp); print(f"  GEPP time:   {t1 - t0:.6f} s")
+    print_vec("System #2 Relaxation", x_relax); print(f"  Relaxation time: {t3 - t2:.6f} s (its={iters}, converged={ok})\n")
+
+# ---------- Main ----------
+
+if __name__ == "__main__":
+    run_direct([1, 2, 5])
+    run_relaxation([1, 3, 4], eps=1e-10, max_iter=10000, omega=0.1)
+    run_cond([3, 5])
+    time_compare_system2(eps=1e-10, max_iter=10000)
